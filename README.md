@@ -6,8 +6,8 @@ them, and exports an Excel workbook.
 ## Deploy to Render
 
 This repository includes a Render Blueprint and Dockerfile for a single web
-service. The service hosts both the frontend and API, protects the app with
-HTTP Basic Authentication, and stores its SQLite database on a persistent disk.
+service. The service hosts both the frontend and API and protects the app with
+HTTP Basic Authentication.
 
 1. Push this repository to a GitHub account you control.
 2. In Render, create a **Blueprint** and connect the repository containing
@@ -18,10 +18,12 @@ HTTP Basic Authentication, and stores its SQLite database on a persistent disk.
 4. Deploy the Blueprint. Once healthy, open the service URL and sign in when
    prompted by the browser.
 
-The Blueprint uses a paid service plan because Render persistent disks require
-a paid web service. Review Render's current pricing before deploying. Uploaded
-documents are sent to Gemini for extraction; extracted sheet records are
-written to the persistent SQLite database.
+The Blueprint uses Render's free web service plan for testing. Free services
+sleep after 15 minutes without traffic and may take about a minute to wake.
+Their filesystem is temporary, so the SQLite database and saved records can be
+lost when the service sleeps, restarts, or redeploys. Do not use this setup for
+real client data; use a paid service with persistent storage for production.
+Uploaded documents are sent to Gemini for extraction.
 
 ## Run locally
 

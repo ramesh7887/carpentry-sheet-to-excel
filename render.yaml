@@ -2,7 +2,7 @@ services:
   - type: web
     name: carpentry-excel-app
     runtime: docker
-    plan: starter
+    plan: free
     region: singapore
     dockerfilePath: ./Dockerfile
     dockerContext: .
@@ -11,14 +11,10 @@ services:
       - key: APP_ENV
         value: production
       - key: DATABASE_URL
-        value: sqlite:////var/data/carpentry_sheets.db
+        value: sqlite:///./carpentry_sheets.db
       - key: GEMINI_API_KEY
         sync: false
       - key: APP_USERNAME
         sync: false
       - key: APP_PASSWORD
         sync: false
-    disk:
-      name: carpentry-data
-      mountPath: /var/data
-      sizeGB: 1
