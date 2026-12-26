@@ -1,0 +1,14 @@
+.git
+**/venv/
+**/.venv/
+**/node_modules/
+frontend/dist/
+**/__pycache__/
+*.py[cod]
+*.db
+.env
+**/.env
+~$*.xlsx
+*.xlsx
+*.pdf
+inputpage.JPG

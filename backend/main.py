@@ -1,10 +1,15 @@
-import os
+import base64
+import binascii
+import hmac
 import io
 import json
+import os
+from pathlib import Path
 from typing import List
-from fastapi import FastAPI, UploadFile, File, Depends, HTTPException
+from fastapi import FastAPI, UploadFile, File, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import text
@@ -18,6 +23,29 @@ import models
 from database import engine, get_db
 
 load_dotenv()
+APP_ENV = os.getenv("APP_ENV", "development").lower()
+APP_USERNAME = os.getenv("APP_USERNAME", "")
+APP_PASSWORD = os.getenv("APP_PASSWORD", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
+if APP_ENV == "production":
+    missing_settings = [
+        name
+        for name, value in (
+            ("APP_USERNAME", APP_USERNAME),
+            ("APP_PASSWORD", APP_PASSWORD),
+            ("GEMINI_API_KEY", GEMINI_API_KEY),
+        )
+        if not value
+    ]
+    if missing_settings:
+        raise RuntimeError(
+            "Missing required production environment variables: "
+            + ", ".join(missing_settings)
+        )
+    if ":" in APP_USERNAME:
+        raise RuntimeError("APP_USERNAME cannot contain a colon.")
+
 models.Base.metadata.create_all(bind=engine)
 
 with engine.begin() as connection:
@@ -76,7 +104,54 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+client = genai.Client(api_key=GEMINI_API_KEY)
+
+
+@app.middleware("http")
+async def require_client_auth(request: Request, call_next):
+    if APP_ENV != "production" or request.url.path == "/health":
+        return await call_next(request)
+
+    authorization = request.headers.get("authorization", "")
+    scheme, _, encoded_credentials = authorization.partition(" ")
+    if scheme.lower() != "basic" or not encoded_credentials:
+        encoded_credentials = ""
+
+    try:
+        credentials = base64.b64decode(
+            encoded_credentials,
+            validate=True,
+        ).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        credentials = ""
+
+    username, separator, password = credentials.partition(":")
+    valid_credentials = (
+        bool(separator)
+        and hmac.compare_digest(
+            username.encode("utf-8"),
+            APP_USERNAME.encode("utf-8"),
+        )
+        and hmac.compare_digest(
+            password.encode("utf-8"),
+            APP_PASSWORD.encode("utf-8"),
+        )
+    )
+    if not valid_credentials:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Authentication required."},
+            headers={
+                "WWW-Authenticate": 'Basic realm="Carpentry Measurements", charset="UTF-8"'
+            },
+        )
+
+    return await call_next(request)
+
+
+@app.get("/health", include_in_schema=False)
+def health_check():
+    return {"status": "ok"}
 
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
@@ -259,4 +334,13 @@ def save_and_export_excel(payload: SaveSheetRequest, db: Session = Depends(get_d
         stream,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+frontend_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if frontend_dist.is_dir():
+    app.mount(
+        "/",
+        StaticFiles(directory=str(frontend_dist), html=True),
+        name="frontend",
     )

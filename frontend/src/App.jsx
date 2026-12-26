@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Upload, Plus, Trash2, FileSpreadsheet, Loader2 } from "lucide-react";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
-const API_BASE = "http://localhost:8000/api";
+const API_BASE = "/api";
 
 export default function App() {
   const [imagePreview, setImagePreview] = useState(null);
