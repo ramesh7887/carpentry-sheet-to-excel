@@ -1,0 +1,262 @@
+import os
+import io
+import json
+from typing import List
+from fastapi import FastAPI, UploadFile, File, Depends, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+import openpyxl
+from openpyxl.styles import Font
+
+import models
+from database import engine, get_db
+
+load_dotenv()
+models.Base.metadata.create_all(bind=engine)
+
+with engine.begin() as connection:
+    measurement_item_columns = {
+        row[1]
+        for row in connection.execute(text("PRAGMA table_info(measurement_items)"))
+    }
+    for column_name in (
+        "top_lam",
+        "bottom_lam",
+        "left_edge",
+        "right_edge",
+        "top_edge",
+        "bottom_edge",
+        "grains",
+    ):
+        if column_name not in measurement_item_columns:
+            connection.execute(
+                text(
+                    f"ALTER TABLE measurement_items "
+                    f"ADD COLUMN {column_name} VARCHAR DEFAULT ''"
+                )
+            )
+    added_finished_columns = []
+    for column_name in ("finished_width", "finished_height"):
+        if column_name not in measurement_item_columns:
+            connection.execute(
+                text(
+                    f"ALTER TABLE measurement_items "
+                    f"ADD COLUMN {column_name} FLOAT DEFAULT 0.0"
+                )
+            )
+            added_finished_columns.append(column_name)
+    if "finished_height" in added_finished_columns:
+        connection.execute(
+            text(
+                "UPDATE measurement_items "
+                "SET finished_height = height"
+            )
+        )
+    if "finished_width" in added_finished_columns:
+        connection.execute(
+            text(
+                "UPDATE measurement_items "
+                "SET finished_width = width"
+            )
+        )
+
+app = FastAPI(title="Handwritten Carpentry Sheet to Excel")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+SUPPORTED_MIME_TYPES = {"application/pdf"}
+
+# --- Pydantic Schemas ---
+class ItemSchema(BaseModel):
+    room: str = ""
+    item_name: str = ""
+    grains: str = ""
+    qty: int = 1
+    width: float = 0.0
+    height: float = 0.0
+    finished_width: float = 0.0
+    finished_height: float = 0.0
+    top_lam: str = ""
+    bottom_lam: str = ""
+    left_edge: str = ""
+    right_edge: str = ""
+    top_edge: str = ""
+    bottom_edge: str = ""
+    notes: str = ""
+
+class SheetExtractResponse(BaseModel):
+    project_name: str
+    items: List[ItemSchema]
+
+class SaveSheetRequest(BaseModel):
+    project_name: str
+    items: List[ItemSchema]
+
+# --- Endpoints ---
+@app.post("/api/extract", response_model=SheetExtractResponse)
+async def extract_measurements(file: UploadFile = File(...)):
+    content_type = (file.content_type or "").lower()
+    if not content_type.startswith("image/") and content_type not in SUPPORTED_MIME_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="File must be an image or a PDF.",
+        )
+
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+    if len(image_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds the {MAX_UPLOAD_MB} MB upload limit.",
+        )
+
+    prompt = """
+    You are an expert interior manufacturing and carpentry estimator.
+    Read this handwritten carpenter measurement sheet carefully. If the document
+    contains multiple pages, inspect every page in document order.
+    Extract every row/line item into structured JSON.
+    - Include every measurement row found across all pages.
+    - Do not duplicate repeated page headers or repeated room headings.
+    - Convert fractions (like 1/2, 3/4) into decimals (0.5, 0.75).
+    - Interpret cut dimensions as millimeters unless the sheet clearly shows another unit.
+    - Do not extract depth or unit fields.
+    - Extract top_lam, bottom_lam, left_edge, right_edge, top_edge, and bottom_edge
+      values when written for an item. Use an empty string when not specified.
+    - Put any hardware, laminate, or edge-banding remarks into 'notes'.
+    """
+
+    try:
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=[
+                types.Part.from_bytes(data=image_bytes, mime_type=file.content_type),
+                prompt,
+            ],
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=SheetExtractResponse,
+                temperature=0.1,
+            ),
+        )
+        data = json.loads(response.text)
+        for item in data.get("items", []):
+            item["finished_height"] = item.get("height", 0.0)
+            item["finished_width"] = item.get("width", 0.0)
+        return data
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"OCR Extraction failed: {str(e)}")
+
+
+@app.post("/api/save-and-export")
+def save_and_export_excel(payload: SaveSheetRequest, db: Session = Depends(get_db)):
+    # 1. Save verified data to SQLite
+    db_sheet = models.MeasurementSheet(project_name=payload.project_name)
+    db.add(db_sheet)
+    db.flush()
+
+    for item in payload.items:
+        db_item = models.MeasurementItem(
+            sheet_id=db_sheet.id,
+            room=item.room,
+            item_name=item.item_name,
+            grains=item.grains,
+            qty=item.qty,
+            width=item.width,
+            height=item.height,
+            finished_width=item.finished_width,
+            finished_height=item.finished_height,
+            top_lam=item.top_lam,
+            bottom_lam=item.bottom_lam,
+            left_edge=item.left_edge,
+            right_edge=item.right_edge,
+            top_edge=item.top_edge,
+            bottom_edge=item.bottom_edge,
+            notes=item.notes,
+        )
+        db.add(db_item)
+    db.commit()
+
+    # 2. Build Excel Workbook
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Carpentry Measurements"
+
+    headers = [
+        "CABINET",
+        "THICKNESS",
+        "S.NO",
+        "CUT SIZE(HEIGHT)",
+        "CUT SIZE(WIDTH)",
+        "QTY",
+        "TOP LAM",
+        "BOTTOM LAM",
+        "LEFT EDGE",
+        "RIGHT EDGE",
+        "TOP EDGE",
+        "BOTTOM EDGE",
+        "REMARKS",
+        "GRAINS",
+        "FINISHED SIZE(HEIGHT)",
+        "FINISHED SIZE (WIDTH)",
+    ]
+    ws.append(headers)
+
+    header_font = Font(bold=True)
+    for col_num in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_num)
+        cell.font = header_font
+
+    for idx, item in enumerate(payload.items, start=2):
+        ws.append([
+            item.room,
+            item.item_name,
+            idx - 1,
+            item.height,
+            item.width,
+            item.qty,
+            item.top_lam,
+            item.bottom_lam,
+            item.left_edge,
+            item.right_edge,
+            item.top_edge,
+            item.bottom_edge,
+            item.notes,
+            item.grains,
+            item.finished_height,
+            item.finished_width,
+        ])
+
+    # Auto-adjust column widths
+    for col in ws.columns:
+        max_length = max(len(str(cell.value or "")) for cell in col)
+        ws.column_dimensions[col[0].column_letter].width = min(max_length + 4, 30)
+
+    ws.auto_filter.ref = ws.dimensions
+
+    stream = io.BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+
+    filename = f"{payload.project_name.replace(' ', '_')}_measurements.xlsx"
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
