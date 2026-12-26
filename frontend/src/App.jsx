@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Upload, Plus, Trash2, FileSpreadsheet, Loader2 } from "lucide-react";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
-const API_BASE = "/api";
+const API_URL = (
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? "" : "https://cste-7jlg.onrender.com")
+).replace(/\/$/, "");
 
 export default function App() {
   const [imagePreview, setImagePreview] = useState(null);
@@ -151,7 +154,7 @@ export default function App() {
     formData.append("file", selectedFile);
 
     try {
-      const res = await fetch(`${API_BASE}/extract`, {
+      const res = await fetch(`${API_URL}/api/extract`, {
         method: "POST",
         body: formData,
       });
@@ -215,7 +218,7 @@ export default function App() {
     setExporting(true);
     setError("");
     try {
-      const res = await fetch(`${API_BASE}/save-and-export`, {
+      const res = await fetch(`${API_URL}/api/save-and-export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ project_name: projectName, items }),
