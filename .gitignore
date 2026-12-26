@@ -3,6 +3,7 @@ backend/venv/
 *.py[cod]
 *.db
 .env
+carpentry-excel-app.code-workspace
 backend/.env
 frontend/node_modules/
 frontend/dist/
