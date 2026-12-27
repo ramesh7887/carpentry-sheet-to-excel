@@ -24,7 +24,10 @@ from database import engine, get_db
 
 load_dotenv()
 APP_ENV = os.getenv("APP_ENV", "development").lower()
-APP_USERNAME = os.getenv("APP_USERNAME", "")
+APP_USERNAME = os.getenv(
+    "APP_USERNAME",
+    "admin" if APP_ENV != "production" else "",
+)
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
@@ -45,6 +48,9 @@ if APP_ENV == "production":
         )
     if ":" in APP_USERNAME:
         raise RuntimeError("APP_USERNAME cannot contain a colon.")
+
+if not APP_USERNAME or not APP_PASSWORD:
+    raise RuntimeError("APP_USERNAME and APP_PASSWORD must be configured.")
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -107,15 +113,10 @@ app.add_middleware(
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 
-@app.middleware("http")
-async def require_client_auth(request: Request, call_next):
-    if APP_ENV != "production" or request.url.path == "/health":
-        return await call_next(request)
-
-    authorization = request.headers.get("authorization", "")
+def has_valid_basic_auth(authorization: str) -> bool:
     scheme, _, encoded_credentials = authorization.partition(" ")
     if scheme.lower() != "basic" or not encoded_credentials:
-        encoded_credentials = ""
+        return False
 
     try:
         credentials = base64.b64decode(
@@ -123,10 +124,10 @@ async def require_client_auth(request: Request, call_next):
             validate=True,
         ).decode("utf-8")
     except (binascii.Error, UnicodeDecodeError, ValueError):
-        credentials = ""
+        return False
 
     username, separator, password = credentials.partition(":")
-    valid_credentials = (
+    return (
         bool(separator)
         and hmac.compare_digest(
             username.encode("utf-8"),
@@ -137,13 +138,20 @@ async def require_client_auth(request: Request, call_next):
             APP_PASSWORD.encode("utf-8"),
         )
     )
-    if not valid_credentials:
+
+
+@app.middleware("http")
+async def require_client_auth(request: Request, call_next):
+    if (
+        request.method == "OPTIONS"
+        or request.url.path in {"/health", "/api/auth/login"}
+    ):
+        return await call_next(request)
+
+    if not has_valid_basic_auth(request.headers.get("authorization", "")):
         return JSONResponse(
             status_code=401,
             content={"detail": "Authentication required."},
-            headers={
-                "WWW-Authenticate": 'Basic realm="Carpentry Measurements", charset="UTF-8"'
-            },
         )
 
     return await call_next(request)
@@ -152,6 +160,14 @@ async def require_client_auth(request: Request, call_next):
 @app.get("/health", include_in_schema=False)
 def health_check():
     return {"status": "ok"}
+
+
+@app.post("/api/auth/login")
+def login(request: Request):
+    if not has_valid_basic_auth(request.headers.get("authorization", "")):
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    return {"authenticated": True}
+
 
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
