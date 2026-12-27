@@ -18,6 +18,7 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
+  const [authHeader, setAuthHeader] = useState("");
   const zoomCanvasRef = useRef(null);
 
   useEffect(() => {
@@ -156,6 +157,7 @@ export default function App() {
     try {
       const res = await fetch(`${API_URL}/api/extract`, {
         method: "POST",
+        headers: { Authorization: authHeader },
         body: formData,
       });
       if (!res.ok) {
@@ -220,7 +222,10 @@ export default function App() {
     try {
       const res = await fetch(`${API_URL}/api/save-and-export`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: authHeader,
+        },
         body: JSON.stringify({ project_name: projectName, items }),
       });
       if (!res.ok) {
@@ -242,9 +247,13 @@ export default function App() {
     }
   };
 
+  if (!authHeader) {
+    return <LoginPage onAuthenticated={setAuthHeader} />;
+  }
+
   return (
     <div style={{ maxWidth: "1200px", margin: "0 auto", padding: "24px", fontFamily: "system-ui, sans-serif" }}>
-      <h1 style={{ fontSize: "24px", marginBottom: "4px" }}>Carpentry Sheet to Excel</h1>
+      <h1 style={{ fontSize: "24px", marginBottom: "4px" }}>MVM Interiors - Main List</h1>
       <p style={{ color: "#64748b", marginBottom: "20px" }}>
         Upload an image or multipage PDF of handwritten measurements, verify values, and export to .xlsx.
       </p>
@@ -427,6 +436,57 @@ export default function App() {
         </div>
       </div>
     </div>
+  );
+}
+
+function LoginPage({ onAuthenticated }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    setLoading(true);
+    setError("");
+    const authorization = `Basic ${window.btoa(`${username}:${password}`)}`;
+
+    try {
+      const response = await fetch(`${API_URL}/api/auth/login`, {
+        method: "POST",
+        headers: { Authorization: authorization },
+      });
+      if (!response.ok) {
+        const responseBody = await response.json().catch(() => null);
+        throw new Error(responseBody?.detail || "Login failed.");
+      }
+      onAuthenticated(authorization);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: "24px", background: "#f8fafc", fontFamily: "system-ui, sans-serif" }}>
+      <form onSubmit={handleSubmit} style={{ width: "100%", maxWidth: "360px", padding: "28px", background: "white", border: "1px solid #e2e8f0", borderRadius: "10px", boxShadow: "0 10px 25px rgba(15, 23, 42, 0.08)" }}>
+        <h1 style={{ margin: "0 0 8px", fontSize: "22px" }}>Sign in</h1>
+        <p style={{ margin: "0 0 20px", color: "#64748b", fontSize: "14px" }}>Sign in to use the carpentry measurement app.</p>
+        <label style={{ display: "block", marginBottom: "12px", fontSize: "14px", fontWeight: 600 }}>
+          User Name
+          <input autoComplete="username" required value={username} onChange={(event) => setUsername(event.target.value)} style={{ ...inputStyle, marginTop: "6px" }} />
+        </label>
+        <label style={{ display: "block", marginBottom: "16px", fontSize: "14px", fontWeight: 600 }}>
+          Password
+          <input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} style={{ ...inputStyle, marginTop: "6px" }} />
+        </label>
+        {error && <div role="alert" style={{ marginBottom: "14px", color: "#991b1b", fontSize: "14px" }}>{error}</div>}
+        <button type="submit" disabled={loading} style={{ ...btnPrimary, width: "100%", justifyContent: "center", opacity: loading ? 0.7 : 1 }}>
+          {loading ? "Signing in..." : "Sign in"}
+        </button>
+      </form>
+    </main>
   );
 }
 
